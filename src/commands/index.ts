@@ -1,9 +1,8 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { ChezmoiCli } from '../chezmoi/cli';
+import { succeeded, type ChezmoiCli } from '../chezmoi/cli';
 import { ChezmoiContext } from '../chezmoi/context';
 import { parseSourcePath } from '../chezmoi/paths';
-import { CommandQueue } from '../chezmoi/queue';
 import { StatusService } from '../services/statusService';
 import { openDiff } from '../features/diff/open';
 import { runInit } from '../features/init/init';
@@ -32,7 +31,6 @@ export function toTargetRel(arg: unknown): string | undefined {
 export interface CommandDeps {
   cli: ChezmoiCli;
   context: ChezmoiContext;
-  queue: CommandQueue;
   statusService: StatusService;
   gitSyncService: GitSyncService;
   previewProvider: PreviewProvider;
@@ -40,7 +38,7 @@ export interface CommandDeps {
 }
 
 export function registerCommands(deps: CommandDeps): vscode.Disposable[] {
-  const { cli, context, queue, statusService, gitSyncService, previewProvider, writeTerminal } = deps;
+  const { cli, context, statusService, gitSyncService, previewProvider, writeTerminal } = deps;
 
   const requireReady = (): boolean => {
     if (context.available) {
@@ -99,11 +97,9 @@ export function registerCommands(deps: CommandDeps): vscode.Disposable[] {
     const abs = targetAbs(rel);
 
     // Resolve current source path before forgetting, so we can read attributes.
-    const srcResult = await queue.runRead(() =>
-      cli.exec(['source-path', abs], { cwd: context.sourceDir, timeout: 5000 }),
-    );
+    const srcResult = await cli.exec(['source-path', abs], { cwd: context.sourceDir, timeout: 5000 });
     const srcAbs = srcResult.stdout.trim();
-    if (srcResult.code !== 0 || srcAbs.length === 0) {
+    if (!succeeded(srcResult) || srcAbs.length === 0) {
       void vscode.window.showErrorMessage(`chezmoi: cannot resolve source path for ${rel}.`);
       return;
     }
@@ -183,7 +179,17 @@ export function registerCommands(deps: CommandDeps): vscode.Disposable[] {
       await openInSourceControl(context);
     }),
 
-    register('chezmoi-vsc.apply', () => {
+    register('chezmoi-vsc.apply', async () => {
+      if (statusService.state.changesWarning) {
+        const confirm = await vscode.window.showWarningMessage(
+          'Changes may be incomplete. Apply All includes files not shown here.',
+          { modal: true },
+          'Apply All',
+        );
+        if (confirm !== 'Apply All') {
+          return;
+        }
+      }
       runWrite(['apply']);
     }),
 
@@ -261,7 +267,7 @@ export function registerCommands(deps: CommandDeps): vscode.Disposable[] {
 
     register('chezmoi-vsc.refresh', async () => {
       await context.initialize();
-      await statusService.refresh();
+      await Promise.all([statusService.refresh(), gitSyncService.refresh()]);
     }),
 
     register('chezmoi-vsc.showStatus', async () => {
@@ -296,7 +302,13 @@ export function registerCommands(deps: CommandDeps): vscode.Disposable[] {
       if (!requireReady()) {
         return;
       }
-      const result = await queue.runRead(() => cli.exec(['diff'], { cwd: context.sourceDir, timeout: 30000 }));
+      const result = await cli.exec(['diff'], { cwd: context.sourceDir, timeout: 30000 });
+      if (!succeeded(result)) {
+        void vscode.window.showErrorMessage(
+          result.stderr.trimEnd() || 'chezmoi diff failed. See Output → chezmoi for details.',
+        );
+        return;
+      }
       if (result.stdout.trim().length === 0) {
         void vscode.window.showInformationMessage('chezmoi: no remaining differences.');
         return;
@@ -317,20 +329,22 @@ export function registerCommands(deps: CommandDeps): vscode.Disposable[] {
       // through `chezmoi edit`, which decrypts to a temp file, opens it
       // in $EDITOR, and re-encrypts on close. Forcing EDITOR=code --wait
       // gives the user a normal VS Code tab to edit in.
-      if (statusService.encrypted.has(rel)) {
+      if (!statusService.state.encrypted) {
+        void vscode.window.showWarningMessage('chezmoi: encryption status unavailable. Refresh before opening source.');
+        return;
+      }
+      if (statusService.state.encrypted.has(rel)) {
         writeTerminal.run(['edit', targetAbs(rel)], {
           env: { EDITOR: 'code --wait' },
         });
         return;
       }
-      const result = await queue.runRead(() =>
-        cli.exec(['source-path', targetAbs(rel)], {
-          cwd: context.sourceDir,
-          timeout: 5000,
-        }),
-      );
+      const result = await cli.exec(['source-path', targetAbs(rel)], {
+        cwd: context.sourceDir,
+        timeout: 5000,
+      });
       const sourcePath = result.stdout.trim();
-      if (result.code !== 0 || sourcePath.length === 0) {
+      if (!succeeded(result) || sourcePath.length === 0) {
         void vscode.window.showErrorMessage(`chezmoi: cannot resolve source path for ${rel}`);
         return;
       }

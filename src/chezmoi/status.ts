@@ -39,15 +39,14 @@ export function parseStatus(output: string): StatusEntry[] {
 
   for (const rawLine of output.split('\n')) {
     const line = rawLine.replace(/\r$/, '');
-    if (line.trim().length === 0) {
+    // Ignore diagnostics mixed into stdout; paths must stay relative to HOME.
+    if (!/^[ MADR][ MADR] .+/.test(line) || line.startsWith('  ')) {
       continue;
     }
-
-    const code1 = line.charAt(0) || ' ';
-    const code2 = line.charAt(1) || ' ';
-    // Drop the two code columns plus the single separating space.
-    const targetRelPath = line.slice(2).replace(/^ /, '');
-    if (targetRelPath.length === 0) {
+    const code1 = line.charAt(0);
+    const code2 = line.charAt(1);
+    const targetRelPath = line.slice(3);
+    if (!targetRelPath.trim() || /^(?:[A-Za-z]:|[\\/])|(?:^|[\\/])\.\.(?:[\\/]|$)/.test(targetRelPath)) {
       continue;
     }
 

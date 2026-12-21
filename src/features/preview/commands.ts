@@ -1,7 +1,6 @@
 import * as vscode from 'vscode';
 import { ChezmoiContext } from '../../chezmoi/context';
 import { parseSourcePath } from '../../chezmoi/paths';
-import { debounce } from '../../util/debounce';
 import { inferLanguageId } from './languageInfer';
 import { PreviewProvider, PREVIEW_SCHEME, templatePreviewUri } from './provider';
 
@@ -58,10 +57,8 @@ export function registerPreview(context: ChezmoiContext, provider: PreviewProvid
     }),
   );
 
-  const debounceMs = vscode.workspace.getConfiguration('chezmoi').get<number>('preview.debounce', 300);
-  const refresh = debounce((fsPath: string) => {
-    provider.refresh(templatePreviewUri(fsPath));
-  }, debounceMs);
+  // Edits to one template must not cancel a pending refresh of another.
+  const pending = new Map<string, NodeJS.Timeout>();
 
   disposables.push(
     vscode.workspace.onDidChangeTextDocument((event) => {
@@ -69,7 +66,16 @@ export function registerPreview(context: ChezmoiContext, provider: PreviewProvid
       if (docUri.scheme !== 'file' || !context.isInsideSource(docUri.fsPath)) {
         return;
       }
-      refresh(docUri.fsPath);
+      const file = docUri.fsPath;
+      clearTimeout(pending.get(file));
+      const delay = vscode.workspace.getConfiguration('chezmoi').get<number>('preview.debounce', 300);
+      pending.set(
+        file,
+        setTimeout(() => {
+          pending.delete(file);
+          provider.refresh(templatePreviewUri(file));
+        }, delay),
+      );
     }),
   );
 
@@ -86,7 +92,7 @@ export function registerPreview(context: ChezmoiContext, provider: PreviewProvid
     }),
   );
 
-  disposables.push({ dispose: () => refresh.cancel() });
+  disposables.push({ dispose: () => pending.forEach(clearTimeout) });
 
   return disposables;
 }

@@ -1,7 +1,7 @@
 {
   "name": "chezmoi-vsc",
   "displayName": "chezmoi",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "wujiu0",
   "description": "Bring the chezmoi dotfiles workflow into VS Code: live template preview, apply reminders, and a pending-changes view.",
   "license": "MIT",
@@ -125,6 +125,12 @@
         "category": "Chezmoi"
       },
       {
+        "command": "chezmoi-vsc.showOutput",
+        "title": "Show Output",
+        "category": "Chezmoi",
+        "icon": "$(output)"
+      },
+      {
         "command": "chezmoi-vsc.refresh",
         "title": "Refresh",
         "category": "Chezmoi",
@@ -216,7 +222,7 @@
       {
         "view": "chezmoiChanges",
         "contents": "No pending chezmoi changes — your dotfiles are up to date.",
-        "when": "chezmoiState == ok"
+        "when": "chezmoiState == ok && !chezmoiChangesWarning"
       },
       {
         "view": "chezmoiChanges",
@@ -231,7 +237,7 @@
       {
         "view": "chezmoiManaged",
         "contents": "No managed files.\n[Add Current File](command:chezmoi-vsc.addCurrentFile)\n[Open Source Directory](command:chezmoi-vsc.openSourceDirectory)\n[Open in Source Control](command:chezmoi-vsc.openInSourceControl)",
-        "when": "chezmoiState == ok"
+        "when": "chezmoiState == ok && !chezmoiManagedWarning"
       },
       {
         "view": "chezmoiManaged",
@@ -318,6 +324,11 @@
       ],
       "view/title": [
         {
+          "command": "chezmoi-vsc.showOutput",
+          "when": "(view == chezmoiChanges && chezmoiChangesWarning) || (view == chezmoiManaged && chezmoiManagedWarning)",
+          "group": "navigation@0"
+        },
+        {
           "command": "chezmoi-vsc.apply",
           "when": "view == chezmoiChanges",
           "group": "navigation@1"
@@ -397,7 +408,7 @@
         "chezmoi.sourceDir": {
           "type": "string",
           "default": "",
-          "description": "Override the source directory (empty = auto-detect via `chezmoi source-path`)."
+          "description": "Source directory for all commands (absolute path or ~/path). Leave empty to use chezmoi’s default."
         },
         "chezmoi.preview.autoOpen": {
           "type": "boolean",

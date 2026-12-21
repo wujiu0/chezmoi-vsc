@@ -1,7 +1,8 @@
+import { stat } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { ChezmoiCli } from './cli';
+import { ChezmoiCli, succeeded } from './cli';
 
 export type ChezmoiState =
   | 'ok' // binary present and source dir resolved
@@ -14,9 +15,9 @@ export type ChezmoiState =
  * here and subscribe to {@link onDidChange} for re-resolution events.
  */
 export class ChezmoiContext {
+  private generation = 0;
   private _state: ChezmoiState = 'notInstalled';
   private _sourceDir: string | undefined;
-  private _version: string | undefined;
 
   private readonly _onDidChange = new vscode.EventEmitter<void>();
   readonly onDidChange = this._onDidChange.event;
@@ -39,30 +40,24 @@ export class ChezmoiContext {
     return os.homedir();
   }
 
-  get version(): string | undefined {
-    return this._version;
-  }
-
   /** (Re-)resolve binary availability and source directory. */
   async initialize(): Promise<void> {
-    this._version = await this.cli.version();
-    if (this._version === undefined) {
-      this._state = 'notInstalled';
-      this._sourceDir = undefined;
-      this._onDidChange.fire();
+    const generation = ++this.generation;
+    const installed = succeeded(await this.cli.exec(['--version'], { timeout: 5000 }));
+    let sourceDir: string | undefined;
+    if (installed) {
+      const result = await this.cli.exec(['source-path'], { timeout: 5000 });
+      const candidate = result.stdout.trim();
+      // source-path also prints the default path before the first init.
+      if (succeeded(result) && candidate && (await stat(candidate).catch(() => undefined))?.isDirectory()) {
+        sourceDir = candidate;
+      }
+    }
+    if (generation !== this.generation) {
       return;
     }
-
-    const override = vscode.workspace.getConfiguration('chezmoi').get<string>('sourceDir', '').trim();
-
-    if (override.length > 0) {
-      this._sourceDir = override;
-    } else {
-      const result = await this.cli.exec(['source-path'], { timeout: 5000 });
-      this._sourceDir = result.code === 0 && result.stdout.trim().length > 0 ? result.stdout.trim() : undefined;
-    }
-
-    this._state = this._sourceDir ? 'ok' : 'notInitialized';
+    this._sourceDir = sourceDir;
+    this._state = !installed ? 'notInstalled' : sourceDir ? 'ok' : 'notInitialized';
     this._onDidChange.fire();
   }
 

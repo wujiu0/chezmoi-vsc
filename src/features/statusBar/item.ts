@@ -2,11 +2,6 @@ import * as vscode from 'vscode';
 import { ChezmoiContext } from '../../chezmoi/context';
 import { StatusService } from '../../services/statusService';
 
-/**
- * The always-resident chezmoi status bar entry. Pure view: it renders from
- * {@link ChezmoiContext} state plus {@link StatusService} pending counts, and a
- * local busy flag toggled by long-running write commands.
- */
 export class StatusBar {
   private readonly item: vscode.StatusBarItem;
   private readonly disposables: vscode.Disposable[] = [];
@@ -32,6 +27,8 @@ export class StatusBar {
   }
 
   private render(): void {
+    const { changesWarning, managedWarning } = this.statusService.state;
+    const count = this.statusService.pendingCount;
     const enabled = vscode.workspace.getConfiguration('chezmoi').get<boolean>('statusBar.enabled', true);
     if (!enabled) {
       this.item.hide();
@@ -44,8 +41,13 @@ export class StatusBar {
     } else if (this.context.state === 'notInitialized') {
       this.item.text = '$(warning) chezmoi: not initialized';
       this.item.tooltip = 'chezmoi source directory not found — run chezmoi init';
+    } else if (changesWarning || managedWarning) {
+      const label = count ? `${count}${changesWarning ? ' (partial)' : ''}` : 'refresh incomplete';
+      this.item.text = `$(warning) chezmoi: ${label}`;
+      this.item.tooltip = [...new Set([changesWarning, managedWarning]), 'Chezmoi: Show Output']
+        .filter(Boolean)
+        .join('\n');
     } else {
-      const count = this.statusService.pendingCount;
       if (count === 0) {
         this.item.text = '$(check) chezmoi';
         this.item.tooltip = 'No pending changes — click for actions';

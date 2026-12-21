@@ -25,7 +25,7 @@ function makeFileNode(
   label: string,
   targetRelPath: string,
   statusByPath: Map<string, StatusEntry>,
-  encrypted: ReadonlySet<string>,
+  encrypted: ReadonlySet<string> | undefined,
   isScript = false,
 ): FileNode {
   return {
@@ -34,7 +34,7 @@ function makeFileNode(
     targetRelPath,
     entry: statusByPath.get(targetRelPath),
     isScript,
-    isEncrypted: encrypted.has(targetRelPath),
+    isEncrypted: encrypted?.has(targetRelPath),
   };
 }
 
@@ -46,7 +46,7 @@ interface DirAcc {
 function buildTree(
   paths: string[],
   statusByPath: Map<string, StatusEntry>,
-  encrypted: ReadonlySet<string>,
+  encrypted: ReadonlySet<string> | undefined,
 ): TreeNode[] {
   const root: DirAcc = { dirs: new Map(), files: [] };
   for (const p of paths) {
@@ -113,17 +113,11 @@ export class ChangesTreeProvider extends BaseTreeProvider {
     if (node !== undefined) {
       return [];
     }
-    const entries = this.statusService.entries;
+    const entries = this.statusService.state.entries;
     const statusByPath = buildStatusMap(entries);
-    const encrypted = this.statusService.encrypted;
+    const encrypted = this.statusService.state.encrypted;
     return entries.map((entry) =>
-      makeFileNode(
-        entry.targetRelPath,
-        entry.targetRelPath,
-        statusByPath,
-        encrypted,
-        entry.isScript,
-      ),
+      makeFileNode(entry.targetRelPath, entry.targetRelPath, statusByPath, encrypted, entry.isScript),
     );
   }
 }
@@ -136,12 +130,10 @@ export class ChangesTreeProvider extends BaseTreeProvider {
 export class ManagedTreeProvider extends BaseTreeProvider {
   getChildren(node?: TreeNode): TreeNode[] {
     if (node === undefined) {
-      const statusByPath = buildStatusMap(this.statusService.entries);
-      const encrypted = this.statusService.encrypted;
-      const managed = [...this.statusService.managed].sort((a, b) => a.localeCompare(b));
-      const view = vscode.workspace
-        .getConfiguration('chezmoi')
-        .get<string>('tree.managedView', 'tree');
+      const statusByPath = buildStatusMap(this.statusService.state.entries);
+      const encrypted = this.statusService.state.encrypted;
+      const managed = [...this.statusService.state.managed].sort((a, b) => a.localeCompare(b));
+      const view = vscode.workspace.getConfiguration('chezmoi').get<string>('tree.managedView', 'tree');
       return view === 'list'
         ? managed.map((p) => makeFileNode(p, p, statusByPath, encrypted))
         : buildTree(managed, statusByPath, encrypted);

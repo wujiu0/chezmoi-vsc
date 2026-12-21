@@ -47,7 +47,7 @@ export class ChezmoiDecorationProvider implements vscode.FileDecorationProvider 
   private rebuild(): void {
     const previous = [...this.byPath.keys()];
     const next = new Map<string, StatusEntry>();
-    for (const entry of this.statusService.entries) {
+    for (const entry of this.statusService.state.entries) {
       if (entry.isScript) {
         continue;
       }

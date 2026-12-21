@@ -17,7 +17,7 @@ export interface FileNode {
   /** Present when the file has a pending change (drives the status badge). */
   entry?: StatusEntry | undefined;
   isScript: boolean;
-  isEncrypted: boolean;
+  isEncrypted: boolean | undefined;
 }
 
 export type TreeNode = DirNode | FileNode;
@@ -63,7 +63,8 @@ export function toTreeItem(node: TreeNode, homeDir: string): vscode.TreeItem {
   }
   // contextValue encodes encryption + change so right-click menu can gate
   // Encrypt/Decrypt actions and Apply/Re-add visibility precisely.
-  const base = node.isEncrypted ? 'chezmoiFileEncrypted' : 'chezmoiFile';
+  const base =
+    node.isEncrypted === undefined ? 'chezmoiFileUnknown' : node.isEncrypted ? 'chezmoiFileEncrypted' : 'chezmoiFile';
   item.contextValue = node.entry ? `${base}Changed` : base;
   item.command = {
     command: 'chezmoi-vsc.openEntry',

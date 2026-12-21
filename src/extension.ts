@@ -1,7 +1,6 @@
 import * as vscode from 'vscode';
 import { ChezmoiCli } from './chezmoi/cli';
 import { ChezmoiContext } from './chezmoi/context';
-import { CommandQueue } from './chezmoi/queue';
 import { StatusService } from './services/statusService';
 import { GitSyncService } from './services/gitSyncService';
 import { Logger } from './util/log';
@@ -9,12 +8,7 @@ import { PreviewProvider } from './features/preview/provider';
 import { registerPreview } from './features/preview/commands';
 import { StatusBar } from './features/statusBar/item';
 import { registerWatcher } from './features/watcher';
-import {
-  CHANGES_VIEW_ID,
-  ChangesTreeProvider,
-  MANAGED_VIEW_ID,
-  ManagedTreeProvider,
-} from './features/tree/provider';
+import { CHANGES_VIEW_ID, ChangesTreeProvider, MANAGED_VIEW_ID, ManagedTreeProvider } from './features/tree/provider';
 import { ChezmoiDecorationProvider } from './features/tree/decorations';
 import { WriteTerminal } from './features/writeTerminal';
 import { registerCommands } from './commands';
@@ -25,44 +19,59 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const log = new Logger();
   context.subscriptions.push(log);
 
-  const binaryProvider = (): string =>
-    vscode.workspace.getConfiguration('chezmoi').get<string>('executable', 'chezmoi') || 'chezmoi';
-  const cli = new ChezmoiCli(binaryProvider, ({ args, result }) => log.command(args, result));
-  const queue = new CommandQueue();
+  const cli = new ChezmoiCli(
+    () => {
+      const config = vscode.workspace.getConfiguration('chezmoi');
+      return {
+        binary: config.get<string>('executable') || 'chezmoi',
+        sourceDir: config.get<string>('sourceDir', ''),
+      };
+    },
+    (args, result) => log.command(args, result),
+  );
 
-  const writeTerminal = new WriteTerminal(binaryProvider);
+  const writeTerminal = new WriteTerminal(cli);
   context.subscriptions.push(writeTerminal);
 
   const chezmoi = new ChezmoiContext(cli);
   context.subscriptions.push(chezmoi);
 
-  // Mirror the resolved state into a context key so the views' welcome content
-  // (install / initialize / empty) can branch on it. `initialize()` fires
-  // onDidChange, so the subscription keeps this in sync; seed it once up front
-  // for the brief window before the first resolution completes.
   const syncStateContext = (): void => {
     void vscode.commands.executeCommand('setContext', 'chezmoiState', chezmoi.state);
   };
   context.subscriptions.push(chezmoi.onDidChange(syncStateContext));
   syncStateContext();
 
-  const statusService = new StatusService(cli, chezmoi, queue, log);
-  context.subscriptions.push(statusService);
+  const statusService = new StatusService(cli, chezmoi);
+  context.subscriptions.push(
+    statusService,
+    statusService.onDidWarn(async (message) => {
+      const choice = await vscode.window.showWarningMessage(message, 'Show Output', 'Retry');
+      if (choice === 'Show Output') {
+        log.show();
+      } else if (choice === 'Retry') {
+        await vscode.commands.executeCommand('chezmoi-vsc.refresh');
+      }
+    }),
+  );
 
-  const gitSyncService = new GitSyncService(cli, chezmoi, queue);
-  context.subscriptions.push(gitSyncService);
+  const gitSyncService = new GitSyncService(cli, chezmoi);
 
-  const previewProvider = new PreviewProvider(cli, chezmoi, queue);
+  const previewProvider = new PreviewProvider(cli, chezmoi);
   context.subscriptions.push(previewProvider, ...registerPreview(chezmoi, previewProvider));
 
   const statusBar = new StatusBar(chezmoi, statusService);
   context.subscriptions.push(statusBar);
 
-  // F2 toast reminder: notify only when pending count grows (new changes),
+  // Apply reminder: notify only when pending count grows (new changes),
   // never on initial load or after an apply reduces the count.
   let lastPendingCount = -1;
   context.subscriptions.push(
     statusService.onDidChange((entries) => {
+      if (statusService.state.error || !chezmoi.available) {
+        lastPendingCount = -1;
+        return;
+      }
       const count = entries.length;
       const mode = vscode.workspace
         .getConfiguration('chezmoi')
@@ -90,16 +99,24 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   });
   context.subscriptions.push(changesProvider, managedProvider, changesView, managedView);
 
-  // Activity-bar-style badge with the pending count on the Changes view.
-  const updateChangesBadge = (): void => {
+  const updateViews = (): void => {
+    const { changesWarning, managedWarning } = statusService.state;
+    changesView.message = changesWarning;
+    managedView.message = managedWarning;
+    void vscode.commands.executeCommand('setContext', 'chezmoiChangesWarning', Boolean(changesWarning));
+    void vscode.commands.executeCommand('setContext', 'chezmoiManagedWarning', Boolean(managedWarning));
     const count = statusService.pendingCount;
     changesView.badge =
       count > 0
-        ? { value: count, tooltip: `${count} pending chezmoi change${count === 1 ? '' : 's'}` }
+        ? {
+            value: count,
+            tooltip: `${count} ${changesWarning ? 'visible ' : ''}pending chezmoi change${count === 1 ? '' : 's'}`,
+          }
         : undefined;
   };
-  context.subscriptions.push(statusService.onDidChange(updateChangesBadge));
-  updateChangesBadge();
+  context.subscriptions.push(vscode.commands.registerCommand('chezmoi-vsc.showOutput', () => log.show()));
+  context.subscriptions.push(statusService.onDidChange(updateViews));
+  updateViews();
 
   const decorationProvider = new ChezmoiDecorationProvider(chezmoi, statusService);
   context.subscriptions.push(decorationProvider, vscode.window.registerFileDecorationProvider(decorationProvider));
@@ -108,7 +125,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     ...registerCommands({
       cli,
       context: chezmoi,
-      queue,
       statusService,
       gitSyncService,
       previewProvider,
@@ -116,11 +132,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
   );
 
-  // Mutating commands run in the write terminal; refresh status once each
-  // finishes (shell integration provides the completion signal). `chezmoi init`
-  // is the one write that can change source-dir resolution, and it's the only
-  // command that runs while not yet ok — so re-resolve the context in that case
-  // to pick up a freshly created source directory before refreshing status.
+  // Re-resolve after init before refreshing the views.
   context.subscriptions.push(
     vscode.window.onDidEndTerminalShellExecution(async (event) => {
       if (writeTerminal.owns(event.terminal)) {

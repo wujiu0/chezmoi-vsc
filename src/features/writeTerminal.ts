@@ -1,3 +1,4 @@
+import type { ChezmoiCli } from '../chezmoi/cli';
 import * as vscode from 'vscode';
 
 const TERMINAL_NAME = 'chezmoi';
@@ -26,7 +27,7 @@ export interface RunOptions {
 export class WriteTerminal {
   private terminal: vscode.Terminal | undefined;
 
-  constructor(private readonly binaryProvider: () => string) {}
+  constructor(private readonly cli: ChezmoiCli) {}
 
   run(args: string[], options: RunOptions = {}): void {
     this.runChained([args], options);
@@ -53,8 +54,7 @@ export class WriteTerminal {
           .map(([k, v]) => `${k}=${quoteArg(v)}`)
           .join(' ') + ' '
       : '';
-    const binary = this.binaryProvider();
-    const parts = commands.map((args) => [binary, ...args].map(quoteArg).join(' '));
+    const parts = commands.map((args) => this.cli.command(args).map(quoteArg).join(' '));
     this.terminal.sendText(envPrefix + parts.join(' && '));
   }
 

@@ -1,4 +1,6 @@
 import { spawn } from 'node:child_process';
+import { homedir } from 'node:os';
+import * as path from 'node:path';
 
 export interface ExecResult {
   stdout: string;
@@ -7,117 +9,92 @@ export interface ExecResult {
   timedOut: boolean;
 }
 
-export interface ExecOptions {
+interface ExecOptions {
   cwd?: string | undefined;
-  /** Kill the process after this many milliseconds. 0 / undefined = no limit. */
   timeout?: number;
-  /** Piped to the child's stdin (used by execute-template). */
   stdin?: string;
 }
 
-/** Observability hook invoked once per completed command. */
-export type ExecLogger = (entry: { args: string[]; result: ExecResult }) => void;
-
-/** Thrown when the chezmoi binary itself cannot be launched (e.g. not on PATH). */
-export class ChezmoiNotFoundError extends Error {
-  constructor(
-    public readonly binary: string,
-    public readonly cause: Error,
-  ) {
-    super(`Failed to launch chezmoi binary "${binary}": ${cause.message}`);
-    this.name = 'ChezmoiNotFoundError';
-  }
+interface CliConfig {
+  binary: string;
+  sourceDir: string;
 }
 
-/**
- * The single place that spawns the chezmoi binary. Every command in the
- * extension funnels through here so process I/O, timeouts and stdin handling
- * live in one spot. Non-zero exit codes are returned, not thrown — callers
- * decide what a failure means. A genuine launch failure (missing binary)
- * rejects with {@link ChezmoiNotFoundError}.
- */
+export function succeeded(result: ExecResult): boolean {
+  return result.code === 0 && !result.timedOut;
+}
+
 export class ChezmoiCli {
+  private readonly pending = new Map<string, Promise<ExecResult>>();
+
   constructor(
-    private readonly binaryProvider: () => string,
-    private readonly logger?: ExecLogger,
+    private readonly config: () => CliConfig,
+    private readonly log?: (args: string[], result: ExecResult) => void,
   ) {}
 
-  get binary(): string {
-    return this.binaryProvider();
+  // Interactive terminal commands and background reads must target the same repository.
+  command(args: string[]): [string, ...string[]] {
+    const { binary, sourceDir } = this.config();
+    const source = sourceDir.trim();
+    if (!source || args[0] === '--version') {
+      return [binary, ...args];
+    }
+    const dir = source.startsWith('~/') ? path.join(homedir(), source.slice(2)) : path.resolve(source);
+    return [binary, '--source', dir, ...args];
+  }
+
+  /** Share concurrent background queries only; never cache writes or template input. */
+  query(args: string[], cwd: string, timeout = 15000): Promise<ExecResult> {
+    const command = this.command(args);
+    const key = JSON.stringify([cwd, timeout, ...command]);
+    const existing = this.pending.get(key);
+    if (existing) {
+      return existing;
+    }
+    const result = this.run(command, { cwd, timeout }).finally(() => this.pending.delete(key));
+    this.pending.set(key, result);
+    return result;
   }
 
   exec(args: string[], options: ExecOptions = {}): Promise<ExecResult> {
-    return new Promise<ExecResult>((resolve, reject) => {
-      const child = spawn(this.binary, args, { cwd: options.cwd });
+    return this.run(this.command(args), options);
+  }
+
+  private async run([binary, ...args]: [string, ...string[]], options: ExecOptions): Promise<ExecResult> {
+    const result = await new Promise<ExecResult>((resolve, reject) => {
+      const child = spawn(binary, args, { cwd: options.cwd });
       let stdout = '';
       let stderr = '';
       let timedOut = false;
-      let settled = false;
-      let timer: NodeJS.Timeout | undefined;
+      const timer =
+        options.timeout && options.timeout > 0
+          ? setTimeout(() => {
+              timedOut = true;
+              child.kill('SIGKILL');
+            }, options.timeout)
+          : undefined;
 
-      if (options.timeout && options.timeout > 0) {
-        timer = setTimeout(() => {
-          timedOut = true;
-          child.kill('SIGKILL');
-        }, options.timeout);
-      }
-
-      const cleanup = (): void => {
-        if (timer) {
-          clearTimeout(timer);
-        }
-      };
-
-      child.stdout.on('data', (chunk: Buffer) => {
-        stdout += chunk.toString();
+      child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+        stdout += chunk;
       });
-      child.stderr.on('data', (chunk: Buffer) => {
-        stderr += chunk.toString();
+      child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+        stderr += chunk;
       });
-
-      child.on('error', (err: Error) => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        cleanup();
-        reject(new ChezmoiNotFoundError(this.binary, err));
+      child.once('error', reject);
+      child.once('close', (code) => {
+        clearTimeout(timer);
+        resolve({ stdout, stderr, code: code ?? -1, timedOut });
       });
-
-      child.on('close', (code: number | null) => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        cleanup();
-        const result: ExecResult = { stdout, stderr, code: code ?? -1, timedOut };
-        this.logger?.({ args, result });
-        resolve(result);
-      });
-
-      child.stdin.on('error', () => {
-        // chezmoi may close stdin before we finish writing (e.g. on early
-        // exit); swallow EPIPE so it surfaces as a normal non-zero result.
-      });
+      // A failed command can close stdin before consuming the whole template.
+      child.stdin.on('error', () => {});
       child.stdin.end(options.stdin ?? '');
-    });
-  }
-
-  async checkInstalled(): Promise<boolean> {
-    try {
-      const result = await this.exec(['--version'], { timeout: 5000 });
-      return result.code === 0;
-    } catch {
-      return false;
-    }
-  }
-
-  async version(): Promise<string | undefined> {
-    try {
-      const result = await this.exec(['--version'], { timeout: 5000 });
-      return result.code === 0 ? result.stdout.trim() : undefined;
-    } catch {
-      return undefined;
-    }
+    }).catch((error: unknown) => ({
+      code: -1,
+      timedOut: false,
+      stdout: '',
+      stderr: error instanceof Error ? error.message : String(error),
+    }));
+    this.log?.(args, result);
+    return result;
   }
 }

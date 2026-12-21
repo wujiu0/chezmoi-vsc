@@ -47,6 +47,14 @@ suite('status: parse `chezmoi status` output', () => {
     assert.strictEqual(entry.isScript, true);
   });
 
+  test('ignores diagnostic text and non-target paths in partial output', () => {
+    const entries = parseStatus('IP:192.0.2.1\n M .zshrc\nchezmoi: error\n A ../other\n M /absolute\n');
+    assert.deepStrictEqual(
+      entries.map((entry) => entry.targetRelPath),
+      ['.zshrc'],
+    );
+  });
+
   test('multiple lines, blank lines ignored', () => {
     const entries = parseStatus('MM .zshrc\n\n M .bashrc\n');
     assert.strictEqual(entries.length, 2);

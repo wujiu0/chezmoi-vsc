@@ -2,7 +2,6 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { ChezmoiCli } from '../../chezmoi/cli';
 import { ChezmoiContext } from '../../chezmoi/context';
-import { CommandQueue } from '../../chezmoi/queue';
 import { parseSourcePath } from '../../chezmoi/paths';
 
 export const PREVIEW_SCHEME = 'chezmoi-preview';
@@ -38,9 +37,9 @@ export function targetPreviewUri(targetRelPath: string): vscode.Uri {
 /**
  * Backs the `chezmoi-preview` virtual document scheme. Two modes:
  *   - `template`: pipe a source file's (possibly unsaved) content through
- *     `chezmoi execute-template` — the live editing preview (F1).
+ *     `chezmoi execute-template` — the live editing preview.
  *   - `target`: `chezmoi cat <target>` — the computed target state, used as the
- *     left side of the diff view (F3).
+ *     left side of the diff view.
  *
  * Rendering failures are returned as document content (never thrown), since
  * preview is a high-frequency operation that must not surface toasts.
@@ -52,7 +51,6 @@ export class PreviewProvider implements vscode.TextDocumentContentProvider {
   constructor(
     private readonly cli: ChezmoiCli,
     private readonly context: ChezmoiContext,
-    private readonly queue: CommandQueue,
   ) {}
 
   refresh(uri: vscode.Uri): void {
@@ -60,20 +58,21 @@ export class PreviewProvider implements vscode.TextDocumentContentProvider {
   }
 
   async provideTextDocumentContent(uri: vscode.Uri): Promise<string> {
-    const payload = decodeURIComponent(uri.query);
-    if (uri.authority === 'target') {
-      return this.renderTarget(payload);
+    try {
+      const payload = decodeURIComponent(uri.query);
+      return uri.authority === 'target' ? await this.renderTarget(payload) : await this.renderTemplate(payload);
+    } catch (error) {
+      return '# chezmoi error: ' + (error instanceof Error ? error.message : String(error));
     }
-    return this.renderTemplate(payload);
   }
 
   private async renderTemplate(sourceFsPath: string): Promise<string> {
     const relPath = this.context.sourceRelPath(sourceFsPath);
-    if (relPath) {
-      const attrs = parseSourcePath(relPath);
-      if (attrs.isEncrypted) {
-        return '# [encrypted file - preview skipped]';
-      }
+    if (!relPath) {
+      return '# chezmoi: file is outside the current source directory';
+    }
+    if (parseSourcePath(relPath).isEncrypted) {
+      return '# [encrypted file - preview skipped]';
     }
 
     const config = vscode.workspace.getConfiguration('chezmoi');
@@ -88,13 +87,11 @@ export class PreviewProvider implements vscode.TextDocumentContentProvider {
     }
 
     const extraArgs = config.get<string[]>('advanced.executeTemplateArgs', []);
-    const result = await this.queue.runRead(() =>
-      this.cli.exec(['execute-template', ...extraArgs], {
-        cwd: this.context.sourceDir,
-        stdin: content,
-        timeout: EXECUTE_TEMPLATE_TIMEOUT_MS,
-      }),
-    );
+    const result = await this.cli.exec(['execute-template', ...extraArgs], {
+      cwd: this.context.sourceDir,
+      stdin: content,
+      timeout: EXECUTE_TEMPLATE_TIMEOUT_MS,
+    });
 
     if (result.timedOut) {
       return `# chezmoi error: execute-template timed out\n\n${content}`;
@@ -108,12 +105,10 @@ export class PreviewProvider implements vscode.TextDocumentContentProvider {
   private async renderTarget(targetRelPath: string): Promise<string> {
     // chezmoi resolves target args against cwd, so pass an absolute $HOME path.
     const targetAbs = path.isAbsolute(targetRelPath) ? targetRelPath : path.join(this.context.homeDir, targetRelPath);
-    const result = await this.queue.runRead(() =>
-      this.cli.exec(['cat', targetAbs], {
-        cwd: this.context.sourceDir,
-        timeout: EXECUTE_TEMPLATE_TIMEOUT_MS,
-      }),
-    );
+    const result = await this.cli.exec(['cat', targetAbs], {
+      cwd: this.context.sourceDir,
+      timeout: EXECUTE_TEMPLATE_TIMEOUT_MS,
+    });
     if (result.code !== 0) {
       return `# chezmoi error:\n# ${result.stderr.trim().split('\n').join('\n# ')}`;
     }
