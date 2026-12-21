@@ -5,7 +5,7 @@ All notable changes to the "chezmoi-vsc" extension will be documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 project adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-21
 
 ### Added
 
