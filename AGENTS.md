@@ -50,11 +50,11 @@ The extension is a thin UI layer over the `chezmoi` CLI. `extension.ts` is the e
 - **Watcher** — `FileSystemWatcher` on the source dir, debounced, triggers `StatusService.refresh()`.
 - **PreviewProvider** — a `TextDocumentContentProvider` under the `chezmoi-preview` URI scheme; renders a source file by piping it through `chezmoi execute-template` (via stdin, not `-f`).
 - **TreeProvider** / **StatusBar** — pure views, driven by `StatusService.onDidChange`.
-- **CommandQueue** — read/write mutex (see below).
+- **WriteTerminal** — runs interactive mutations in a shared integrated terminal.
 
 ### Two constraints that drive correctness
 
-1. **chezmoi holds a write lock.** Commands that mutate (`apply`, `add`, `re-add`, `forget`, `edit`, `init`, `update`, ...) must be serialized; read commands (`status`, `diff`, `cat`, `execute-template`) may run concurrently, with duplicate `status` calls deduped. This is what CommandQueue exists for — don't fire mutating chezmoi commands in parallel.
+1. **chezmoi holds a write lock.** Commands that mutate (`apply`, `add`, `re-add`, `forget`, `edit`, `init`, `update`, ...) must be serialized; read commands (`status`, `diff`, `cat`, `execute-template`) may run concurrently, with duplicate `status` calls deduped. Use ChezmoiCli.query for shared background reads and WriteTerminal for interactive mutations.
 
 2. **Source path ↔ target path translation.** chezmoi encodes target attributes in source filenames (`dot_` → `.`, `private_`/`encrypted_`/`readonly_` prefixes, `.tmpl` suffix, etc.). Any feature that maps between the source dir and `$HOME` needs this conversion (planned in `src/chezmoi/paths.ts`) and it must be unit-tested against the full prefix list from chezmoi's docs.
 
